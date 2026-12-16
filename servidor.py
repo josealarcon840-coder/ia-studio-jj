@@ -382,7 +382,7 @@ def process_dtf_extraction(raw_bytes, extract_mode):
         return raw_bytes
 
 # ==========================================
-# MOTOR MATEMÁTICO V42 (Transición Perfecta sin Cortes)
+# MOTOR MATEMÁTICO V43 (Filtro Anti-Ruido JPG Fuerte)
 # ==========================================
 def motor_local_semitonos(ruta_entrada, ruta_salida, color_hex, dot_size, angulo, tolerancia, saturacion, trama, reducir_pixeles, modo_suave_clasico, gamma_boost, fix_semi, target_w=None, target_h=None):
     img_orig = Image.open(ruta_entrada).convert("RGBA")
@@ -393,8 +393,6 @@ def motor_local_semitonos(ruta_entrada, ruta_salida, color_hex, dot_size, angulo
     if saturacion != 1.0:
         img_orig = ImageEnhance.Color(img_orig).enhance(saturacion)
         
-    # Solo aplicar brillo extra en modo Tramado Total para un look retro.
-    # En Modo Suave lo desactivamos para no falsear tu foto original.
     if not modo_suave_clasico:
         img_orig = ImageEnhance.Brightness(img_orig).enhance(1.15)
         img_orig = ImageEnhance.Contrast(img_orig).enhance(1.10)
@@ -405,6 +403,7 @@ def motor_local_semitonos(ruta_entrada, ruta_salida, color_hex, dot_size, angulo
     hex_str = color_hex.lstrip('#')
     color_objetivo = np.array([int(hex_str[i:i+2], 16) for i in (0, 2, 4)], dtype=np.float32)
     umbral_distancia = np.float32((tolerancia * 4.41) + 1.0)
+    corte_ruido_jpg = np.float32(max(35.0, tolerancia * 1.5))
     
     rad = np.float32(np.radians(angulo))
     cos_a = np.float32(np.cos(rad))
@@ -424,7 +423,8 @@ def motor_local_semitonos(ruta_entrada, ruta_salida, color_hex, dot_size, angulo
             alfa_original = np.where(alfa_original > 80, 255, 0).astype(np.uint8)
 
         distancia = np.linalg.norm(rgb - color_objetivo, axis=2)
-        peso_color = np.clip(np.float32(1.0) - (distancia / umbral_distancia), 0.0, 1.0).astype(np.float32)
+        dist_limpia = np.maximum(np.float32(0.0), distancia - corte_ruido_jpg)
+        peso_color = np.clip(np.float32(1.0) - (dist_limpia / umbral_distancia), 0.0, 1.0).astype(np.float32)
 
         y_coords, x_coords = np.indices((y_end - y_start, ancho), dtype=np.float32)
         y_coords += y_start 
@@ -447,24 +447,25 @@ def motor_local_semitonos(ruta_entrada, ruta_salida, color_hex, dot_size, angulo
         matriz_trama = np.clip((np.float32(1.0) - wave) / 2.0, 0.0, 1.0).astype(np.float32)
 
         if modo_suave_clasico:
-            # MODO CLÁSICO (SUAVE): Degradado perfecto sin cortes.
-            # opacidad_trama es 1.0 (sólida) para la piel lejos del negro, 
-            # y baja gradualmente a medida que la sombra se acerca al negro.
             opacidad_trama = np.float32(1.0) - peso_color
+            opacidad_trama = np.where(opacidad_trama < 0.22, 0.0, opacidad_trama)
             opacidad_final = np.where(opacidad_trama > matriz_trama, 1.0, 0.0).astype(np.float32)
         else:
-            # MODO TOTAL: Perfora todo el cuerpo con puntos sin excepción
             luminancia = (0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]) / 255.0
             is_dark_target = np.mean(color_objetivo) < 128
             if is_dark_target:
                 lum_adj = luminancia * (np.float32(1.0) - peso_color)
-                lum_adj = np.clip(lum_adj, 0.0, 0.90).astype(np.float32)
             else:
                 lum_adj = (np.float32(1.0) - luminancia) * (np.float32(1.0) - peso_color)
-                lum_adj = np.clip(lum_adj, 0.0, 0.90).astype(np.float32)
+            lum_adj = np.clip(lum_adj, 0.0, 0.90).astype(np.float32)
+            lum_adj = np.where(lum_adj < 0.12, 0.0, lum_adj)
             opacidad_final = np.where(lum_adj > matriz_trama, 1.0, 0.0).astype(np.float32)
 
-        arr_visual[y_start:y_end, :, 3] = np.where((alfa_original > 127) & (opacidad_final > 0.5), 255, 0)
+        arr_visual[y_start:y_end, :, 3] = np.where(
+            (alfa_original > 127) & (opacidad_final > 0.5) & (distancia > corte_ruido_jpg),
+            255,
+            0
+        )
         gc.collect() 
 
     img_resultado = Image.fromarray(arr_visual, mode="RGBA")
@@ -481,6 +482,7 @@ def motor_local_semitonos(ruta_entrada, ruta_salida, color_hex, dot_size, angulo
     img_orig.close()
     gc.collect()
     return ruta_salida
+
 
 @app.route("/")
 def index():
